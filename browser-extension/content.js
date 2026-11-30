@@ -1587,8 +1587,8 @@ function assemblerRegistry() {
 
 // { counts, read, rowCount } - read counts rows understood, idle ones
 // included; null when the Assemblers tab isn't open.
-// Redesigned tab ("0 of 6 assemblers deployed"): only the empty state has
-// been seen so far, so the product column is found by any likely heading.
+// Redesigned tab ("6 of 6 assemblers deployed"): a row per assembler with
+// Assembler, Location, Condition, Product (bold name), Recipe, Rate, ...
 function scrapeNewAssemblers(tab) {
   const counts = {};
   let read = 0;
@@ -1669,25 +1669,30 @@ function refiningMonitor() {
   return null;
 }
 
-// Redesigned tab ("nothing running" and an .empty note with no jobs). Only
-// the empty state has been seen so far, so the columns are found by any
-// likely heading. There's no total to check the rows against, so any row
-// not understood keeps it from saving - a missing job would otherwise count
-// as collected.
+// Redesigned tab: a row per job - Resource ("5,000 Gelon": the amount loaded
+// and the ore, in one bold line), Location (the refinery, bold), Slot,
+// Progress, Time left, Status, Collect - every job not yet collected,
+// finished or not. The summary line counts them ("4 refining jobs · next
+// finishes in ..."); with none it reads "nothing running" over an .empty
+// note. The rows must match that count and all be understood before
+// anything is saved - a missing job would otherwise count as collected.
 function scrapeNewRefining(tab) {
-  const whereCol = infoColumn(tab.heads, /^(Where|Location|Refinery|Station)$/i);
-  const oreCol = infoColumn(tab.heads, /^(Ore|Resource|Refining|Input|Material)$/i);
-  const qtyCol = infoColumn(tab.heads, /^(Input Qty|Qty|Quantity|Amount|Units|Loaded)$/i);
+  const whereCol = infoColumn(tab.heads, /^(Location|Where|Refinery|Station)$/i);
+  const oreCol = infoColumn(tab.heads, /^(Resource|Ore|Material)$/i);
+  const total = tab.status.match(/(\d+)\s+refining jobs?\b/i);
   const jobs = [];
   for (const row of tab.rows) {
-    if (whereCol < 0 || oreCol < 0 || qtyCol < 0) break;
+    if (whereCol < 0 || oreCol < 0) break;
     const cells = row.children;
     const refinery = infoCellName(cells[whereCol]);
-    const ore = infoCellName(cells[oreCol]);
-    const qty = (cells[qtyCol] ? cells[qtyCol].textContent.trim() : "").match(/^([\d,]+)/);
-    if (refinery && ore && qty) jobs.push({ refinery, ore, qty: Number(qty[1].replace(/,/g, "")) });
+    const m = infoCellName(cells[oreCol]).match(/^([\d,]+)\s+(.+)$/);
+    if (refinery && m) jobs.push({ refinery, ore: m[2], qty: Number(m[1].replace(/,/g, "")) });
   }
-  return { jobs, read: jobs.length, rowCount: tab.rows.length, complete: jobs.length === tab.rows.length };
+  const expected = total ? Number(total[1]) : tab.empty ? 0 : null;
+  return {
+    jobs, read: jobs.length, rowCount: tab.rows.length,
+    complete: expected !== null && jobs.length === expected && tab.rows.length === expected,
+  };
 }
 
 function scrapeRefining() {

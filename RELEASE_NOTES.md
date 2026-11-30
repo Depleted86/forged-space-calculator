@@ -2,7 +2,19 @@
 
 Copy/paste source for each version's AMO submission fields - "Release Notes" (public, shown in the version history) and "Notes for Reviewers" (private, only visible to Mozilla's review team). Not part of the shipped extension - keep out of the packaged zip, same as `chrome-store-listing.md`. New versions get their own section below, newest first.
 
-## 4.4.4 (submitted to AMO, Edge Add-ons and Chrome Web Store 2026-11-29)
+## 4.4.5 (submitted to AMO, Edge Add-ons and Chrome Web Store 2026-11-30)
+
+### Release notes (public)
+
+- **Fixed: Refining jobs in the new Information Center.** Info > Refining now reads your running jobs (4.4.4 showed a "couldn't read" notice there): each job's ore, amount and refinery count toward what you're building until you collect it.
+
+### Notes for reviewers (private)
+
+Update to 4.4.4. No permission changes; still no network requests.
+
+- **Information Center > Refining** (`content.js`, `scrapeNewRefining()`): rewritten for the tab's real layout - the amount and ore are read from the Resource cell ("5,000 Gelon") and the refinery from the Location cell (`textContent`), and nothing is saved unless the row count matches the tab's "N refining jobs" summary. Same existing `fsc-refining-scrape` message. Read-only - no clicks or page changes.
+
+## 4.4.4 (live on AMO and Chrome Web Store; Edge submission cancelled 2026-11-30, replaced by 4.4.5)
 
 ### Release notes (public)
 
