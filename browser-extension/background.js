@@ -435,6 +435,36 @@ async function handleExchangePlansScrape(items) {
   await recalculateManifestCorpSelection();
 }
 
+// items: [{name, requirements, ratePerHour}] from Vulcan Ordnance Works'
+// Missile Plans and Turret Plans bays (content.js's scrapeVulcanPlans()),
+// one per row the player opened. The recipe replaces what's saved (same
+// pruning as handleAssemblerScrape()). The store shows the plan's own
+// rate, not this player's R&D-boosted one, so like the Galactic Exchange's
+// it's only used for a plan with no recipe yet or a base rate already.
+async function handleVulcanPlansScrape(items) {
+  const assemblyPlans = await storage.loadAssemblyPlans();
+  for (const item of items || []) {
+    if (!item || !item.name) continue;
+    const scrapedReqs = item.requirements || {};
+    if (Object.keys(scrapedReqs).length === 0) continue;
+    const plan = assemblyPlans[item.name] || new AssemblyPlan(item.name, item.ratePerHour || 1);
+    if ((Object.keys(plan.requirements).length === 0 || plan.rateIsBase) && item.ratePerHour) {
+      plan.ratePerHour = item.ratePerHour;
+      plan.rateIsBase = true;
+    }
+    for (const [reqName, qty] of Object.entries(scrapedReqs)) plan.setRequirement(reqName, qty);
+    for (const existingName of Object.keys(plan.requirements)) {
+      if (!(existingName in scrapedReqs)) plan.setRequirement(existingName, 0);
+    }
+    assemblyPlans[item.name] = plan;
+  }
+  await storage.saveAssemblyPlans(assemblyPlans);
+  await recalculateActiveBuildToMineData();
+  await recalculateActiveBuildCorpData();
+  await recalculateManifestSelection();
+  await recalculateManifestCorpSelection();
+}
+
 // items: [{name, ratePerHour, locked}] from the Molecular Assembler Office's
 // product library by content.js - this player's own rate for every plan,
 // R&D boosts included. Only the rate is taken (recipes come from the
@@ -950,6 +980,7 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   else if (msg.type === "fsc-assembler-scrape") handled = handleAssemblerScrape(msg.items);
   else if (msg.type === "fsc-assembler-rates-scrape") handled = handleAssemblerRatesScrape(msg.items);
   else if (msg.type === "fsc-exchange-plans-scrape") handled = handleExchangePlansScrape(msg.items);
+  else if (msg.type === "fsc-vulcan-plans-scrape") handled = handleVulcanPlansScrape(msg.items);
   else if (msg.type === "fsc-research-scrape") handled = handleResearchScrape(msg.plans);
   else if (msg.type === "fsc-blueprint-store-scrape") handled = handleBlueprintStoreScrape(msg.list, msg.detail, msg.storeName, msg.storeCategory, msg.storeType);
   else if (msg.type === "fsc-assembler-registry-scrape") handled = handleAssemblerRegistryScrape(msg.counts);

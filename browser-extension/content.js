@@ -609,6 +609,174 @@ function checkAssemblerOffice() {
     .catch(() => {});
 }
 
+// Vulcan Ordnance Works (Promenade): three bays - Missile Plans and Turret
+// Plans (assembler plans: they unlock a round or an emplacement for the
+// player's assemblers) and Launcher Blueprints (the launcher itself, made
+// with Manufacturing). Each bay lists one row per plan; a clicked row opens
+// to its stats ("Produces Sting Missile", "Output rate 5 an hour") and its
+// batch recipe ("one cycle makes 5": Material / Needed / Held). Only the
+// open row's recipe is shown, so each plan is saved as the player opens it.
+// The Launcher Blueprints bay is a blueprint store instead: its rows are
+// blueprints (copies owned, class, price) and an open one shows its
+// Manufacturing level, uses a copy and bill of materials for one build, so
+// it goes through the Blueprint Store's reader and message (see
+// scrapeVulcanLaunchers(), called from scrapeBlueprintStore()), filed as
+// Blueprints of type "Launchers". Same read-only pattern as the other
+// readers: it never clicks a bay or a row itself.
+const VULCAN_TITLE = /Ordnance Works$/;
+let lastVulcanPlansSnapshot = null;
+
+function vulcanStore() {
+  for (const ttl of document.querySelectorAll("[data-panel-open] .hdr .ttl")) {
+    // The title's own text, without its "Nanoo · Ethan" <small> line.
+    const own = Array.from(ttl.childNodes, (n) => (n.nodeType === Node.TEXT_NODE ? n.textContent : "")).join("").trim();
+    if (VULCAN_TITLE.test(own)) return ttl.closest("[data-panel-open]");
+  }
+  return null;
+}
+
+// "1,597" -> 1597, anything else -> NaN.
+function parseCount(text) {
+  const m = (text || "").trim().match(/^[✓✗×\s]*([\d,]+(?:\.\d+)?)/);
+  return m ? parseFloat(m[1].replace(/,/g, "")) : NaN;
+}
+
+// The selected bay's name ("Missile Plans", "Launcher Blueprints").
+function vulcanBay(panel) {
+  return panel.querySelector('.bay[aria-selected="true"] > b')?.textContent.trim() || "";
+}
+
+// An open row's stats: { "Produces": "Sting Missile", "Output rate": ... }
+function vulcanStats(body) {
+  const stats = {};
+  for (const row of body.querySelectorAll(".stats > div")) {
+    const label = row.querySelector("span")?.textContent.trim();
+    const value = row.querySelector("b")?.textContent.trim();
+    if (label && value) stats[label] = value;
+  }
+  return stats;
+}
+
+// An open row's recipe: each material's name cell is followed by its Needed
+// cell, then Held. A struck-through amount (a Global Research cut) keeps the
+// full one, like the Assembly Facility's chips - see scrapeAssemblerCards().
+function vulcanRecipe(body) {
+  const requirements = {};
+  for (const nm of body.querySelectorAll(".rec .nm")) {
+    const cell = nm.nextElementSibling;
+    if (!cell) continue;
+    const struck = cell.querySelector(STRUCK_THROUGH);
+    const shown = parseCount(chipText(cell));
+    const full = struck ? parseCount(struck.textContent) : NaN;
+    const qty = full > shown ? full : shown;
+    if (nm.textContent.trim() && qty > 0) requirements[nm.textContent.trim()] = qty;
+  }
+  return requirements;
+}
+
+// The Launcher Blueprints bay in scrapeNewBlueprintStore()'s shape: a list
+// entry per row ("Hornet Launcher Blueprint", its "frigate" tag, "Owned × 1"
+// copies, "<s>260,000</s>218,400 CR") and the open row as the detail -
+// "Manufacturing to build 5 (you 19)", "Builds a copy 2", the bill of
+// materials for one build and "Build cost at today's prices" / "Guide value
+// (fixed)". null with another bay selected.
+function scrapeVulcanLaunchers(panel) {
+  if (!/Blueprints$/i.test(vulcanBay(panel))) return null;
+  const list = [];
+  let detail = null;
+  let materialsShown = false;
+  for (const item of panel.querySelectorAll(".item")) {
+    const row = item.querySelector(".rowv");
+    const name = row?.querySelector("b")?.textContent.replace(/\s+/g, " ").trim();
+    const pr = row?.querySelector(".price");
+    if (!name || !pr) continue;
+    const tag = row.querySelector(".tagv")?.textContent.trim() || "";
+    const owned = (row.querySelector(".own")?.textContent || "").match(/Owned\s*[×x]\s*(\d+)/i);
+    const base = parseInt((pr.querySelector("s")?.textContent || "").replace(/[^\d]/g, ""), 10);
+    const price = parseCredits([...pr.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(""));
+    const basePrice = Number.isNaN(base) ? price : base;
+    const body = item.querySelector(".open-body");
+    const stats = body ? vulcanStats(body) : {};
+    // "Fits Frigate" on an open row; the row's tag ("frigate") otherwise.
+    const shipClass = stats.Fits || (tag ? tag.charAt(0).toUpperCase() + tag.slice(1).toLowerCase() : null);
+    list.push({
+      name,
+      owned: !!owned,
+      copies: owned ? parseInt(owned[1], 10) : 0,
+      shipClass,
+      classFromUse: false,
+      buildLimit: null,
+      engReq: null,
+      price,
+      basePrice,
+      // No per-row discount badge: the strip's Social discount, worked out.
+      discountPct: price && basePrice ? Math.round((1 - price / basePrice) * 100) : 0,
+      storeType: "Launchers",
+    });
+    if (!body) continue;
+    materialsShown = true;
+    const requirements = vulcanRecipe(body);
+    if (Object.keys(requirements).length === 0) continue;
+    const costAfter = (label) => {
+      const span = [...body.querySelectorAll(".cost > span")].find((el) => label.test(el.textContent.trim()));
+      return span ? parseCredits(span.nextElementSibling?.textContent || "") : null;
+    };
+    const mfg = (stats["Manufacturing to build"] || "").match(/^(\d+)/);
+    const uses = (stats["Builds a copy"] || "").match(/^(\d+)/);
+    detail = {
+      name,
+      requirements,
+      buildCost: costAfter(/^Build cost/i),
+      guideValue: costAfter(/^Guide value/i),
+      mfgSkill: mfg ? parseInt(mfg[1], 10) : null,
+      buildLimit: uses ? parseInt(uses[1], 10) : null,
+      levelReq: null,
+      engReq: null,
+      shipValue: null,
+    };
+  }
+  if (list.length === 0) return null;
+  return { list, detail, storeName: "Vulcan Ordnance Works", storeCategory: "Manufacturing", storeType: "Launchers", materialsShown, detailStale: false };
+}
+
+// [{name, requirements, ratePerHour}] for the open row of a plan bay, or
+// null when a row is open but its recipe can't be read.
+function scrapeVulcanPlans(panel) {
+  const items = [];
+  for (const body of panel.querySelectorAll(".item .open-body")) {
+    const stats = vulcanStats(body);
+    const name = stats.Produces || body.closest(".item").querySelector(".rowv b")?.textContent.trim();
+    const requirements = vulcanRecipe(body);
+    // One run makes `ratePerHour` units (AssemblyPlan): the output rate, or
+    // the batch heading's "one cycle makes 5" without one.
+    const rate = (stats["Output rate"] || "").match(/^([\d,.]+)\s*an hour\b/i);
+    const makes = (body.querySelector("h4")?.textContent || "").match(/makes\s+([\d,]+)/i);
+    const ratePerHour = rate ? parseFloat(rate[1].replace(/,/g, "")) : makes ? parseFloat(makes[1].replace(/,/g, "")) : null;
+    if (!name || Object.keys(requirements).length === 0) return null;
+    items.push({ name, requirements, ratePerHour });
+  }
+  return items;
+}
+
+function checkVulcanStore() {
+  const panel = vulcanStore();
+  if (!panel) return;
+  // Launcher Blueprints is read by checkBlueprintStore().
+  if (!/Plans$/i.test(vulcanBay(panel))) return;
+  const items = scrapeVulcanPlans(panel);
+  // No row open is fine - there's just nothing to save yet.
+  reportScreenRead("Vulcan Ordnance Works' plans", true, items !== null && panel.querySelector(".item") !== null);
+  if (!items || items.length === 0) return;
+  const snapshot = JSON.stringify(items);
+  if (snapshot === lastVulcanPlansSnapshot) return;
+  // See checkCorpStore()'s comment for why this is only marked sent once
+  // background.js confirms it.
+  browser.runtime
+    .sendMessage({ type: "fsc-vulcan-plans-scrape", items })
+    .then(() => { lastVulcanPlansSnapshot = snapshot; })
+    .catch(() => {});
+}
+
 // R&D Office (Research and Development Office), Research plans tab: a card
 // per research plan in the game, researched or not - its name, a pip per
 // level (filled once done, part-filled while under way), the Research Skill
@@ -905,6 +1073,8 @@ function scrapeNewBlueprintStore(found) {
 }
 
 function scrapeBlueprintStore() {
+  const vulcan = vulcanStore();
+  if (vulcan) return scrapeVulcanLaunchers(vulcan);
   const redesigned = newBlueprintStorePanel();
   if (redesigned) return scrapeNewBlueprintStore(redesigned);
   const found = blueprintStorePanel();
@@ -1002,6 +1172,12 @@ function scrapeBlueprintStore() {
 // Read when its cards were, and - with a blueprint's materials on screen -
 // those materials too, unless that blueprint is a leftover from before a
 // filter change (detailStale), which is skipped on purpose.
+// Vulcan Ordnance Works open on its Launcher Blueprints bay.
+function vulcanLauncherBayOpen() {
+  const vulcan = vulcanStore();
+  return !!vulcan && /Blueprints$/i.test(vulcanBay(vulcan));
+}
+
 function blueprintStoreReadOk(scraped) {
   if (scraped && scraped.nothingListed) return true;
   if (!scraped || scraped.list.length === 0) return false;
@@ -1010,7 +1186,7 @@ function blueprintStoreReadOk(scraped) {
 
 function checkBlueprintStore() {
   const scraped = scrapeBlueprintStore();
-  reportScreenRead("this blueprint store", !!scraped || !!blueprintStorePanel() || !!newBlueprintStorePanel(), blueprintStoreReadOk(scraped));
+  reportScreenRead("this blueprint store", !!scraped || !!blueprintStorePanel() || !!newBlueprintStorePanel() || vulcanLauncherBayOpen(), blueprintStoreReadOk(scraped));
   if (!scraped) {
     lastRecipeNotice = null;
     return;
@@ -1226,6 +1402,45 @@ function checkSkills() {
     .catch(() => {});
 }
 
+// Information Center, redesigned 2026-11: one window (.inf) whose header
+// title is "Information Center". The open tab's name is the .hero h3, its
+// summary line the .hero .st ("10 of 10 harvester slots used", "0 of 6
+// assemblers deployed", "nothing running"), and its contents sit in .vb - a
+// table in Table view, or an .empty note when there's nothing to list. The
+// Cards view has neither, so it isn't read (returns null) - switch to Table.
+function infoCenterTab(name) {
+  for (const ttl of document.querySelectorAll("[data-panel-open] .hdr .ttl")) {
+    if (ttl.textContent.trim() !== "Information Center") continue;
+    const panel = ttl.closest("[data-panel-open]");
+    const h3 = panel.querySelector(".hero h3");
+    if (!h3 || h3.textContent.trim() !== name) return null;
+    const vb = panel.querySelector(".vb");
+    const table = vb ? vb.querySelector("table") : null;
+    const empty = !table && !!(vb && vb.querySelector(".empty"));
+    if (!table && !empty) return null;
+    // A search hides rows, and a hidden harvester, assembler or job would be
+    // saved as gone - so a filtered tab isn't read at all.
+    const search = panel.querySelector(".hero input[type=search]");
+    if (search && search.value.trim()) return null;
+    const heads = table ? [...table.querySelectorAll("thead th")].map((th) => th.textContent.trim()) : [];
+    const rows = table ? [...table.querySelectorAll("tbody tr")] : [];
+    const st = panel.querySelector(".hero .st");
+    return { panel, table, heads, rows, empty, status: st ? st.textContent.replace(/\s+/g, " ").trim() : "" };
+  }
+  return null;
+}
+
+// A cell's main name: the bold line of a picture + name cell, else its text.
+function infoCellName(cell) {
+  if (!cell) return "";
+  const b = cell.querySelector(".res b, b");
+  return (b ? b.textContent : cell.textContent).replace(/\s+/g, " ").trim();
+}
+
+function infoColumn(heads, pattern) {
+  return heads.findIndex((h) => pattern.test(h));
+}
+
 // Information Center > Harvesters (the "Info" button): the registry of the
 // player's planetary harvesters - a table row each with its rate ("40
 // units/hr", under the type), the resource it's collecting and its status -
@@ -1260,12 +1475,41 @@ function harvesterRegistryFooter() {
   return null;
 }
 
+// Redesigned tab: a row per harvester with "Extracting" (the resource, or a
+// "Not extracting" tag) and "Rate" ("40 / h"); the slot limit is in the
+// summary line. read counts rows understood, idle ones included.
+function scrapeNewHarvesters(tab) {
+  const slots = tab.status.match(/(\d+)\s+of\s+(\d+)\s+harvester slots/i);
+  const limit = slots ? parseInt(slots[2], 10) : null;
+  const extractCol = infoColumn(tab.heads, /^Extracting$/i);
+  const rateCol = infoColumn(tab.heads, /^Rate$/i);
+  const harvesters = [];
+  let read = 0;
+  for (const row of tab.rows) {
+    const cells = row.children;
+    if (extractCol < 0 || rateCol < 0) break;
+    const rate = (cells[rateCol] ? cells[rateCol].textContent.trim() : "").match(/^([\d,.]+)\s*\/\s*h(?:r|our)?$/i);
+    const extracting = cells[extractCol];
+    if (!rate || !extracting) continue;
+    const res = extracting.querySelector(".res");
+    if (res) {
+      const resource = infoCellName(res);
+      if (!resource) continue;
+      harvesters.push({ resource, rate: parseFloat(rate[1].replace(/,/g, "")), active: true });
+    } else if (!/not extracting|idle/i.test(extracting.textContent)) continue;
+    read++;
+  }
+  return { harvesters, limit, rowCount: tab.rows.length, read };
+}
+
 function scrapeHarvesterRegistry() {
+  const tab = infoCenterTab("Harvesters");
+  if (tab) return scrapeNewHarvesters(tab);
   const found = harvesterRegistry();
   if (!found) {
     const footer = harvesterRegistryFooter();
     if (!footer) return null;
-    return { harvesters: [], limit: footer.limit, rowCount: footer.used };
+    return { harvesters: [], limit: footer.limit, rowCount: footer.used, read: 0 };
   }
   const typeCol = found.heads.indexOf("Type");
   const resourceCol = found.heads.indexOf("Resource");
@@ -1289,13 +1533,13 @@ function scrapeHarvesterRegistry() {
     harvesters.push({ resource, rate: parseFloat(rate[1].replace(/,/g, "")), active: /^Active$/i.test(status) });
   }
   const limit = found.panel.textContent.match(/Galaxy Limit:\s*\d+\s*\/\s*(\d+)/i);
-  return { harvesters, limit: limit ? parseInt(limit[1], 10) : null, rowCount: rows.length };
+  return { harvesters, limit: limit ? parseInt(limit[1], 10) : null, rowCount: rows.length, read: harvesters.length };
 }
 
 function checkHarvesters() {
   const scraped = scrapeHarvesterRegistry();
-  reportScreenRead("the Harvesters list", !!scraped && scraped.rowCount > 0, !!scraped && scraped.harvesters.length > 0);
-  if (!scraped || (scraped.rowCount > 0 && scraped.harvesters.length === 0)) return;
+  reportScreenRead("the Harvesters list", !!scraped && scraped.rowCount > 0, !!scraped && scraped.read > 0);
+  if (!scraped || (scraped.rowCount > 0 && scraped.read === 0)) return;
   if (setupWindows) setupWindows.noteRead("harvesters");
   const snapshot = JSON.stringify([scraped.harvesters, scraped.limit]);
   if (snapshot === lastHarvesterSnapshot) return;
@@ -1343,7 +1587,27 @@ function assemblerRegistry() {
 
 // { counts, read, rowCount } - read counts rows understood, idle ones
 // included; null when the Assemblers tab isn't open.
+// Redesigned tab ("0 of 6 assemblers deployed"): only the empty state has
+// been seen so far, so the product column is found by any likely heading.
+function scrapeNewAssemblers(tab) {
+  const counts = {};
+  let read = 0;
+  const productCol = infoColumn(tab.heads, /^(Product|Producing|Making|Plan|Output|Assembling)$/i);
+  for (const row of tab.rows) {
+    if (productCol < 0) break;
+    const cell = row.children[productCol];
+    if (!cell || !row.children[0] || !row.children[0].textContent.trim()) continue;
+    const product = cell.querySelector(".res") ? infoCellName(cell.querySelector(".res")) : cell.textContent.replace(/\s+/g, " ").trim();
+    read++;
+    if (IDLE_PRODUCT.test(product) || cell.querySelector(".tag") && !cell.querySelector(".res")) continue;
+    counts[product] = (counts[product] || 0) + 1;
+  }
+  return { counts, read, rowCount: tab.rows.length };
+}
+
 function scrapeAssemblerRegistry() {
+  const tab = infoCenterTab("Assemblers");
+  if (tab) return scrapeNewAssemblers(tab);
   const found = assemblerRegistry();
   if (!found) {
     // No table: fine only when the footer says nothing is deployed.
@@ -1405,7 +1669,30 @@ function refiningMonitor() {
   return null;
 }
 
+// Redesigned tab ("nothing running" and an .empty note with no jobs). Only
+// the empty state has been seen so far, so the columns are found by any
+// likely heading. There's no total to check the rows against, so any row
+// not understood keeps it from saving - a missing job would otherwise count
+// as collected.
+function scrapeNewRefining(tab) {
+  const whereCol = infoColumn(tab.heads, /^(Where|Location|Refinery|Station)$/i);
+  const oreCol = infoColumn(tab.heads, /^(Ore|Resource|Refining|Input|Material)$/i);
+  const qtyCol = infoColumn(tab.heads, /^(Input Qty|Qty|Quantity|Amount|Units|Loaded)$/i);
+  const jobs = [];
+  for (const row of tab.rows) {
+    if (whereCol < 0 || oreCol < 0 || qtyCol < 0) break;
+    const cells = row.children;
+    const refinery = infoCellName(cells[whereCol]);
+    const ore = infoCellName(cells[oreCol]);
+    const qty = (cells[qtyCol] ? cells[qtyCol].textContent.trim() : "").match(/^([\d,]+)/);
+    if (refinery && ore && qty) jobs.push({ refinery, ore, qty: Number(qty[1].replace(/,/g, "")) });
+  }
+  return { jobs, read: jobs.length, rowCount: tab.rows.length, complete: jobs.length === tab.rows.length };
+}
+
 function scrapeRefining() {
+  const tab = infoCenterTab("Refining");
+  if (tab) return scrapeNewRefining(tab);
   const found = refiningMonitor();
   if (!found) return null;
   let table = null;
@@ -1619,6 +1906,7 @@ const pollIntervalIds = [
   setInterval(checkAssemblerPlans, ASSEMBLER_POLL_MS),
   setInterval(checkExchangePlans, ASSEMBLER_POLL_MS),
   setInterval(checkAssemblerOffice, ASSEMBLER_POLL_MS),
+  setInterval(checkVulcanStore, ASSEMBLER_POLL_MS),
   setInterval(checkResearchPlans, ASSEMBLER_POLL_MS),
   setInterval(checkBlueprintStore, ASSEMBLER_POLL_MS),
   setInterval(checkSkills, ASSEMBLER_POLL_MS),

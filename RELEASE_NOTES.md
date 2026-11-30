@@ -2,6 +2,26 @@
 
 Copy/paste source for each version's AMO submission fields - "Release Notes" (public, shown in the version history) and "Notes for Reviewers" (private, only visible to Mozilla's review team). Not part of the shipped extension - keep out of the packaged zip, same as `chrome-store-listing.md`. New versions get their own section below, newest first.
 
+## 4.4.4 (submitted to AMO, Edge Add-ons and Chrome Web Store 2026-11-29)
+
+### Release notes (public)
+
+- **Reads Vulcan Ordnance Works.** Open a row in the Missile Plans or Turret Plans bay and its batch recipe and output rate are saved as an assembler plan, ready to plan alongside your other assembler products.
+- **Launcher blueprints from Vulcan Ordnance Works.** The Launcher Blueprints bay is read like the Blueprint Store: every launcher's class, copies owned and price, and for the one you open its materials, build cost, guide value, Manufacturing needed and uses per copy. They're filed under Blueprints as "Launchers".
+- **Works with the redesigned Information Center.** The Harvesters, Refining and Assemblers tabs are read again in the new window (use the Table view; while a search is typed nothing is saved, so hidden rows aren't taken as gone).
+
+### Notes for reviewers (private)
+
+Update to 4.4.3. No permission changes; still no network requests.
+
+**New page read:**
+
+- **Vulcan Ordnance Works** (`content.js`, `vulcanStore()` / `scrapeVulcanPlans()` / `scrapeVulcanLaunchers()`): found by the "Vulcan Ordnance Works" title in the open panel's header. Reads the selected bay's name, each row's name, tag, "Owned × N" and price, and the open row's labelled stats and material table (`textContent` / `classList`). Missile and turret plans are sent in a new `fsc-vulcan-plans-scrape` message, saved as assembler plans by `handleVulcanPlansScrape()` in `background.js`. Launcher blueprints use the existing `fsc-blueprint-store-scrape` message. Same read-only `querySelectorAll` / `textContent` pattern - no clicks or page changes.
+
+**Updated page read:**
+
+- **Information Center, redesigned** (`content.js`, `infoCenterTab()` / `scrapeNewHarvesters()` / `scrapeNewRefining()` / `scrapeNewAssemblers()`): found by the "Information Center" title in the open panel's header and the open tab's heading. Reads the tab's summary line and table cells (`textContent`). Sends the existing `fsc-harvesters-scrape`, `fsc-refining-scrape` and `fsc-assembler-registry-scrape` messages; the old layout's readers are kept as a fallback. Read-only - no clicks or page changes.
+
 ## 4.4.3 (submitted to AMO, Edge Add-ons and Chrome Web Store 2026-11-24)
 
 ### Release notes (public)
